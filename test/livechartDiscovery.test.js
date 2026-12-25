@@ -88,6 +88,7 @@ test('automatically adds only German matches to the normal series list without a
     urls.push(url);
     if (url.endsWith('/all')) return [...pages.keys()].map((id) => tile(id)).join('');
     if (url.endsWith('/schedules')) return pages.get(liveChartId(url));
+    if (/\/schedules\/\d+$/.test(url)) return '<div>No dated batch on this schedule</div>';
     return detail;
   } });
   assert.deepEqual(await controller.start(), { checked: 6, added: 3, skipped: 3, failed: 0 });
@@ -101,7 +102,11 @@ test('automatically adds only German matches to the normal series list without a
   assert.equal(getNextRelease(dub, settings, clock), null);
   assert.equal(getNextLanguageRelease(dub, dub.languageTracks[0], settings, clock).episode, 1);
   assert.equal(store.getSettings().preferredScheduleLanguage, 'en');
-  assert.equal(urls.length, 10); // One overview, six schedules, three German detail pages.
+  assert.deepEqual(urls.filter((url) => /\/schedules\/\d+$/.test(url)), [
+    'https://www.livechart.me/anime/105/schedules/4',
+    'https://www.livechart.me/anime/106/schedules/4'
+  ]);
+  assert.equal(urls.length, 12); // One season, six overviews, two unresolved schedules, three anime details.
   assert.equal(store.snapshot().changeLog.length, 3);
   assert.ok(store.snapshot().changeLog.every((entry) => entry.source === 'livechart-import'));
   assert.deepEqual(Object.keys(store.getDiscovery()).sort(), ['error', 'lastAttemptAt', 'lastSuccessAt', 'summary']);

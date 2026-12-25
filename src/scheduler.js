@@ -325,7 +325,7 @@ export async function checkReleaseCompletionAnnouncements(store, discord, option
       if (!automaticPostsEnabled(currentSettings)) return { posted, failed, reason: "automatic_posts_disabled" };
       const series = store.getSeries(entry.id);
       const notice = series?.releaseCompletionNotices?.find(item => item.key === saved.key);
-      if (!series || !notice || notice.notifiedAt || series.completionAcknowledged ||
+      if (!series || !notice || notice.notifiedAt || series.completionAcknowledged || series.discoveredRelease ||
           (!series.enabled && !isSeriesComplete(series))) continue;
       const track = series.languageTracks?.find(item => item.code === notice.languageCode);
       if (!track || Number.isFinite(track.nextEpisode)) continue;
@@ -519,7 +519,7 @@ export async function checkCompletionDigestAnnouncements(store, discord, options
   if ((previousCycle.isValid && previousCycle > cycle) || (sameCycle && progress.completedAt)) return { posted: 0, failed: 0 };
 
   const entries = store.listSeries().filter((series) => {
-    if (!isSeriesComplete(series) || series.completionAcknowledged) return false;
+    if (!isSeriesComplete(series) || series.completionAcknowledged || series.discoveredRelease) return false;
     const notifiedAt = DateTime.fromISO(cleanString(series.completionNotifiedAt), { zone: settings.timeZone || "Europe/Berlin" });
     // The first notice gets its own post. Only earlier notices enter this round.
     return notifiedAt.isValid && notifiedAt < cycle;

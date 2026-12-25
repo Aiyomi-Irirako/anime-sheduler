@@ -56,7 +56,7 @@ export function isSeriesComplete(series) {
 }
 
 export function getCompletionNotificationDate(series, settings = {}) {
-  if (!isSeriesComplete(series) || series.completionAcknowledged === true) return null;
+  if (!isSeriesComplete(series) || series.completionAcknowledged === true || series.discoveredRelease) return null;
 
   const zone = settings.timeZone || "Europe/Berlin";
   const notifiedAt = DateTime.fromISO(cleanString(series.completionNotifiedAt), { zone });

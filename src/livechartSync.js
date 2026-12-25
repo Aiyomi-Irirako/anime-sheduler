@@ -78,6 +78,16 @@ function comparableLanguageTracks(tracks = []) {
   return normalizeLanguageTracks(tracks).map(({ source, updatedAt, ...track }) => track);
 }
 
+function awaitingAnUndatedRelease(series) {
+  const isUndated = (release) =>
+    !release.nextDate && !release.releaseDay && !release.releaseTime &&
+    !release.lastPostedKey && !release.lastPostedAt &&
+    (!Number.isFinite(release.nextEpisode) || release.nextEpisode === 1);
+  return series.enabled && series.scheduleMode !== "manual" && ["planned", "unknown"].includes(series.status) &&
+    !series.discoveredRelease && !series.lateDubNotices?.length && !series.releaseCompletionNotices?.length &&
+    isUndated(series) && !(series.languageTracks || []).some((track) => track.enabled && !isUndated(track));
+}
+
 function hasChanged(series, patch) {
   const keys = [
     "service",
@@ -86,6 +96,7 @@ function hasChanged(series, patch) {
     "nextEpisode",
     "episodeBatchSize",
     "episodeCount",
+    "weekly",
     "dubNextEpisode",
     "dubbed",
     "imageUrl",
@@ -93,6 +104,7 @@ function hasChanged(series, patch) {
     "releaseDay",
     "releaseTime",
     "nextDate",
+    "discoveredRelease",
     "lateDubNotices",
     "releaseCompletionNotices"
   ];
@@ -110,6 +122,7 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
   const settings = store.getSettings();
   const now = options.now || DateTime.now();
   const preferredScheduleLanguage = normalizePreferredScheduleLanguage(series.liveChartImportLanguage || settings.preferredScheduleLanguage);
+  const recoverRecentBatch = preferredScheduleLanguage === "de" && awaitingAnUndatedRelease(series);
   const source = liveChartCheckSource(series, settings);
   const recordCheck = async (result) => {
     try {
@@ -127,6 +140,7 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
       requirePreferredLanguage: series.liveChartLanguageStrict,
       enabledLanguageCodes: series.liveChartImportLanguage ? [series.liveChartImportLanguage] : settings.enabledLanguageCodes || [],
       pendingLanguageTracks: series.languageTracks || [],
+      ...(recoverRecentBatch ? { recoverRecentBatch: true } : {}),
       nowTimestamp: Math.floor(now.toSeconds())
     });
   } catch (error) {
@@ -154,13 +168,17 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
     ? { nextDate: '', releaseDay: '', releaseTime: '' } : sourceMainSchedule : {};
   const liveLanguageTracks = prepareLiveLanguageTracks([...(live.languageTracks || []), ...(live.unscheduledLanguageTracks || [])]
     .filter((track) => !series.liveChartImportLanguage || track.code === series.liveChartImportLanguage), settings);
+  const verifiedBatchLanguages = new Set(liveLanguageTracks
+    .filter((track) => Number.isFinite(track.verifiedBatchEpisodeCount)).map((track) => track.code));
   const finishedLanguageCodes = new Set(live.finishedLanguageCodes || []);
   const languageTracks = mergeLanguageTracks(
     series.languageTracks || [],
     liveLanguageTracks,
     series.liveChartImportLanguage ? [series.liveChartImportLanguage] : settings.enabledLanguageCodes || []
   ).map((track) => {
-    if (!finishedLanguageCodes.has(track.code)) return track;
+    if (!finishedLanguageCodes.has(track.code)) {
+      return overwriteSchedule && verifiedBatchLanguages.has(track.code) ? { ...track, weekly: false } : track;
+    }
     const previous = (series.languageTracks || []).find((item) => item.code === track.code);
     // A confirmed Released row ends this language version. Keep only a known,
     // unposted finale that is still inside its normal announcement window.
@@ -173,7 +191,7 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
   });
   // A newly listed premiere can arrive after the original version finished.
   // Keep its known episode pending, without inventing a next date or rhythm.
-  const sourceNotices = planLateDubNotices({ ...series,
+  const sourceNotices = current.discoveredRelease ? [] : planLateDubNotices({ ...series,
     enabled: series.enabled || series.status === "finished", languageTracks },
   { ...live, languageTracks: liveLanguageTracks, previousLanguageTracks: current.languageTracks }, settings, now);
   for (const notice of sourceNotices) {
@@ -204,7 +222,13 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
         : series.episodeBatchSize;
   const hasMainEpisode = Number.isFinite(nextEpisode);
   const hasLanguageEpisode = languageTracks.some((track) => track.enabled && Number.isFinite(track.nextEpisode));
-  const completedAfterSync = (mainFinished || series.status === "finished") && !hasMainEpisode && !hasLanguageEpisode;
+  const recoveredBatch = recoverRecentBatch && fetched.discoveredRelease &&
+    current.scheduleLink === series.scheduleLink && preferredScheduleLanguage === normalizePreferredScheduleLanguage(
+      current.liveChartImportLanguage || store.getSettings().preferredScheduleLanguage) &&
+    awaitingAnUndatedRelease(current) && !hasMainEpisode && !hasLanguageEpisode && !live.mainEpisodeUnknown &&
+    (mainFinished || (live.mainUnavailable && fetched.discoveredRelease.dub && finishedLanguageCodes.has("de")))
+    ? fetched.discoveredRelease : null;
+  const completedAfterSync = (recoveredBatch || mainFinished || series.status === "finished") && !hasMainEpisode && !hasLanguageEpisode;
   const reactivated = series.status === "finished" && !series.enabled && (hasMainEpisode || hasLanguageEpisode);
   const sourceMainKnown = !live.mainUnavailable && !live.mainEpisodeUnknown &&
     Number.isFinite(live.nextEpisode) && live.nextEpisode > 0;
@@ -213,7 +237,7 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
   // remains planned until its actual source time, even after an early reminder.
   const sourceMainStarted = sourceMainKnown && (live.nextEpisode > 1 ||
     (mainTimestamp !== null && mainTimestamp <= now.toSeconds()));
-  const status = mainFinished ? "finished"
+  const status = mainFinished || recoveredBatch ? "finished"
     : reactivated && hasMainEpisode ? sourceMainStarted ? "airing" : "planned"
     : sourceMainKnown && ["planned", "unknown"].includes(series.status)
       ? sourceMainStarted ? "airing" : "planned"
@@ -229,9 +253,12 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
     nextEpisode,
     episodeBatchSize,
     episodeCount,
+    weekly: recoveredBatch || (overwriteSchedule && Number.isFinite(live.verifiedMainBatchEpisodeCount)) ? false : series.weekly,
     releaseDay: liveMainSchedule.releaseDay ?? series.releaseDay,
     releaseTime: liveMainSchedule.releaseTime ?? series.releaseTime,
-    nextDate: mainFinished && overwriteSchedule ? "" : liveMainSchedule.nextDate ?? series.nextDate,
+    nextDate: recoveredBatch || (mainFinished && overwriteSchedule) ? "" : liveMainSchedule.nextDate ?? series.nextDate,
+    finishedAt: recoveredBatch?.at || current.finishedAt,
+    discoveredRelease: recoveredBatch || current.discoveredRelease,
     imageUrl: overwriteSchedule && live.imageUrl ? live.imageUrl : series.imageUrl || live.imageUrl,
     languageTracks,
     lateDubNotices: current.lateDubNotices,
@@ -243,11 +270,13 @@ export async function syncOneSeriesFromLiveChart(store, series, options = {}) {
     completionNotifiedChannelIds: current.completionNotifiedChannelIds,
     lastLiveChartCheckedAt: now.toISO()
   };
-  patch.lateDubNotices = planLateDubNotices(patch,
-    { ...live, languageTracks: liveLanguageTracks, previousLanguageTracks: current.languageTracks }, settings, now);
-  patch.releaseCompletionNotices = planReleaseCompletionNotices(
-    current, patch, live.finishedLanguageCodes || [], settings, now
-  );
+  if (!recoveredBatch && !current.discoveredRelease) {
+    patch.lateDubNotices = planLateDubNotices(patch,
+      { ...live, languageTracks: liveLanguageTracks, previousLanguageTracks: current.languageTracks }, settings, now);
+    patch.releaseCompletionNotices = planReleaseCompletionNotices(
+      current, patch, live.finishedLanguageCodes || [], settings, now
+    );
+  }
 
   const changed = hasChanged(series, patch);
   let updated;

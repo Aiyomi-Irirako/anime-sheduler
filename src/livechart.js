@@ -1,6 +1,12 @@
 import { languageLabel, normalizeLanguageCode } from "./languages.js";
 import { normalizeServiceName, normalizeServiceList } from "./services.js";
-import { selectScheduleRows, isUpcomingSchedule, isApplicableSchedule } from "./livechartCatalog.js";
+import {
+  findRecentlyReleasedGermanBatch,
+  hasUpcomingGermanSchedule,
+  isApplicableSchedule,
+  isUpcomingSchedule,
+  selectScheduleRows
+} from "./livechartCatalog.js";
 import { fetchLiveChartHtml, liveChartId } from "./livechartHttp.js";
 import { RELEASE_POST_EXPIRY_HOURS } from "./schedule.js";
 import { MAX_EPISODE_BATCH_SIZE } from "./constants.js";
@@ -8,6 +14,7 @@ import { LATE_DUB_LOOKBACK_DAYS } from "./lateDub.js";
 import { DateTime } from "luxon";
 import { load } from "cheerio";
 import { collectLiveChartServiceEvidence, reconcileLiveChartServices } from "./livechartServices.js";
+import { enrichGermanBatchSchedules, RECENT_BATCH_LOOKBACK_HOURS } from "./livechartScheduleDetail.js";
 
 function decodeHtml(value) {
   return String(value || "")
@@ -295,7 +302,7 @@ export function parseLiveChartEpisodes(html, options = {}) {
     : Math.floor(Date.now() / 1000);
   const preferredCodes = preferredLanguageCodes(options.preferredLanguageCodes);
   const today = DateTime.fromSeconds(nowTimestamp, { zone: options.timeZone || 'Europe/Berlin' }).toISODate();
-  const sourceRows = selectScheduleRows(html, options.scheduleId, options)
+  const sourceRows = (options.rows || selectScheduleRows(html, options.scheduleId, options))
     .map((row) => ({ ...row, services: row.services.length ? row.services : articleServices(row.text) }));
   const rows = sourceRows.filter((row) => isApplicableSchedule(row, options));
   const serviceEvidence = collectLiveChartServiceEvidence(sourceRows, preferredCodes,
@@ -353,6 +360,7 @@ export function parseLiveChartEpisodes(html, options = {}) {
         releaseDate: Number.isFinite(item.episode) ? item.partialDate : '',
         schedulePrecision: item.precision,
         scheduleService: item.services.join(", "),
+        ...(item.verifiedBatchDetail ? { verifiedBatchEpisodeCount: item.batchEpisodeCount } : {}),
         requiresConfirmation: item.requiresConfirmation,
         source: item.title || "livechart",
         timestamp: item.timestamp,
@@ -411,6 +419,7 @@ export function parseLiveChartEpisodes(html, options = {}) {
     mainSchedulePrecision: main?.precision ?? null,
     mainScheduleService: diagnosticMain?.services.join(", ") || "",
     mainScheduleEpisodeUnspecified: Boolean(diagnosticMain && !Number.isFinite(diagnosticMain.episode)),
+    ...(main?.verifiedBatchDetail ? { verifiedMainBatchEpisodeCount: main.batchEpisodeCount } : {}),
     mainUnavailable: Boolean(options.requirePreferredLanguage && preferredCodes.length && !preferredMainRows.length),
     dubNextEpisode: germanDub?.nextEpisode ?? null,
     languageTracks,
@@ -440,10 +449,37 @@ export async function fetchLiveChartEpisodes(scheduleLink, options = {}) {
 
   const target = liveChartScheduleTarget(scheduleLink);
   const fetchHtml = options.fetchHtml || fetchLiveChartHtml;
-  const live = parseLiveChartEpisodes(await fetchHtml(target.schedulesUrl), { ...options, scheduleId: target.scheduleId });
+  const nowTimestamp = Number.isFinite(options.nowTimestamp) ? options.nowTimestamp : Math.floor(Date.now() / 1000);
+  const selection = { ...options, nowTimestamp, scheduleId: target.scheduleId };
+  const html = await fetchHtml(target.schedulesUrl);
+  const followsGerman = preferredLanguageCodes(options.preferredLanguageCodes).includes("de") ||
+    preferredLanguageCodes(options.enabledLanguageCodes).includes("de") ||
+    (options.pendingLanguageTracks || []).some((track) => track.code === "de" && track.enabled);
+  let discoveredRelease;
+  if (followsGerman) {
+    const now = DateTime.fromSeconds(nowTimestamp);
+    const rows = selectScheduleRows(html, target.scheduleId, selection);
+    const canRecover = options.recoverRecentBatch && !hasUpcomingGermanSchedule(rows, selection, now);
+    selection.rows = await enrichGermanBatchSchedules(rows, target.scheduleLink, {
+      fetchHtml, now, ...(canRecover ? {} : { pastHours: 0 })
+    });
+    if (canRecover && !hasUpcomingGermanSchedule(selection.rows, selection, now)) {
+      discoveredRelease = findRecentlyReleasedGermanBatch(selection.rows, now, RECENT_BATCH_LOOKBACK_HOURS);
+    }
+  }
+  const live = parseLiveChartEpisodes(html, selection);
   const details = await fetchLiveChartDetails(scheduleLink, fetchHtml).catch((error) => {
     if ([403, 429].includes(error.status)) throw error;
     return { imageUrl: "", episodeCount: null };
   });
-  return { ...live, ...details };
+  // Only an exact "All N EPs" release from the selected schedule can fill an
+  // unknown total. Keep a distinct anime total when the detail page supplies it.
+  const batchTotal = live.verifiedMainBatchEpisodeCount ??
+    (live.nextEpisode === null ? live.languageTracks.find((track) => track.code === "de")?.verifiedBatchEpisodeCount : undefined) ??
+    discoveredRelease?.episodeCount;
+  if (!Number.isFinite(details.episodeCount) && Number.isFinite(batchTotal)) {
+    details.episodeCount = batchTotal;
+    details.episodeCountKnown = true;
+  }
+  return { ...live, ...details, ...(discoveredRelease ? { discoveredRelease } : {}) };
 }

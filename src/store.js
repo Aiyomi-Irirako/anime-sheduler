@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { DateTime } from "luxon";
-import { DEFAULT_TIME_ZONE } from "./constants.js";
+import { DEFAULT_TIME_ZONE, MAX_EPISODE_BATCH_SIZE } from "./constants.js";
 import { parseSeriesCsv } from "./csvImport.js";
 import {
   cleanString,
@@ -331,6 +331,21 @@ function backupRestoreOverview({ settings, series, posts }) {
   };
 }
 
+function normalizeDiscoveredRelease(input) {
+  const timestamp = cleanString(input?.at);
+  if (!/T\d{2}:\d{2}.*(?:Z|[+-]\d{2}:\d{2})$/i.test(timestamp)) return null;
+  const at = DateTime.fromISO(timestamp, { setZone: true });
+  const episodeCount = input?.episodeCount;
+  const service = normalizeServiceList(input?.service);
+  const scheduleId = cleanString(input?.scheduleId);
+  const subtitle = input?.subtitle === true;
+  const dub = input?.dub === true;
+  if (!at.isValid || !Number.isInteger(episodeCount) || episodeCount < 1 ||
+      episodeCount > MAX_EPISODE_BATCH_SIZE || !service || !/^[1-9]\d*$/.test(scheduleId) ||
+      (!subtitle && !dub)) return null;
+  return { at: at.toUTC().toISO(), episodeCount, service, subtitle, dub, scheduleId };
+}
+
 export function normalizeSeries(input, existing = {}) {
   const now = DateTime.now().toISO();
   const nextEpisode = parseInteger(input.nextEpisode);
@@ -430,6 +445,11 @@ export function normalizeSeries(input, existing = {}) {
   };
 
   normalized.finishedAt = isSeriesComplete(normalized) ? normalized.finishedAt || now : "";
+  const sourceChanged = existing.discoveredRelease &&
+    seriesIdentity(existing).liveChartId !== seriesIdentity(normalized).liveChartId;
+  const discoveredRelease = normalized.finishedAt && !sourceChanged &&
+    normalizeDiscoveredRelease(input.discoveredRelease ?? existing.discoveredRelease);
+  if (discoveredRelease) normalized.discoveredRelease = discoveredRelease;
   const completionChanged = existing.id && normalized.finishedAt !== cleanString(existing.finishedAt);
   if (!normalized.finishedAt || completionChanged) {
     normalized.completionAcknowledged = false;
