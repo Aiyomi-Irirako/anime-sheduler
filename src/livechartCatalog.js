@@ -166,17 +166,56 @@ export function isUpcomingSchedule(row, settings = {}, now = DateTime.now()) {
   return date.endOf(period) >= now;
 }
 
-export function hasUpcomingGermanRelease(html, settings = {}, now = DateTime.now(), { scheduleId = '' } = {}) {
-  const germanSettings = { ...settings, preferredLanguageCodes: ['de'], enabledLanguageCodes: ['de'], pendingLanguageTracks: [] };
-  const rows = selectScheduleRows(html, scheduleId, germanSettings);
-  return rows.some((row) => isUpcomingSchedule(row, germanSettings, now) &&
-    ((row.isSubbed && row.subtitleCodes.includes('de')) || (row.isDub && row.audioCodes.includes('de'))));
+function germanScheduleSettings(settings) {
+  return { ...settings, preferredLanguageCodes: ['de'], enabledLanguageCodes: ['de'], pendingLanguageTracks: [] };
 }
 
-export function buildDiscoveredSeries(candidate, scheduleHtml, detailHtml, settings, now = DateTime.now(), { scheduleId = '' } = {}) {
+function germanReleaseLanguages(row) {
+  return {
+    subtitle: row.isSubbed && row.subtitleCodes.includes('de'),
+    dub: row.isDub && row.audioCodes.includes('de')
+  };
+}
+
+export function selectGermanScheduleRows(html, settings = {}, scheduleId = '') {
+  return selectScheduleRows(html, scheduleId, germanScheduleSettings(settings));
+}
+
+export function hasUpcomingGermanSchedule(rows, settings = {}, now = DateTime.now()) {
+  const germanSettings = germanScheduleSettings(settings);
+  return rows.some((row) => {
+    const { subtitle, dub } = germanReleaseLanguages(row);
+    return (subtitle || dub) && isUpcomingSchedule(row, germanSettings, now);
+  });
+}
+
+export function hasUpcomingGermanRelease(html, settings = {}, now = DateTime.now(), {
+  scheduleId = '', rows = selectGermanScheduleRows(html, settings, scheduleId)
+} = {}) {
+  return hasUpcomingGermanSchedule(rows, settings, now);
+}
+
+export function findRecentlyReleasedGermanBatch(rows, now, lookbackHours) {
+  const cutoff = now.minus({ hours: lookbackHours }).toSeconds();
+  const latest = rows.filter((row) => row.verifiedBatchDetail && row.isReleased && !row.requiresConfirmation &&
+    row.timestamp >= cutoff && row.timestamp <= now.toSeconds())
+    .sort((a, b) => b.timestamp - a.timestamp)[0];
+  if (!latest) return null;
+
+  return {
+    at: DateTime.fromSeconds(latest.timestamp, { zone: 'utc' }).toISO(),
+    episodeCount: latest.batchEpisodeCount,
+    service: normalizeServiceList(latest.services.join(',')),
+    ...germanReleaseLanguages(latest),
+    scheduleId: latest.scheduleId
+  };
+}
+
+export function buildDiscoveredSeries(candidate, scheduleHtml, detailHtml, settings, now = DateTime.now(), {
+  scheduleId = '', rows: parsed = selectScheduleRows(scheduleHtml, scheduleId, settings)
+} = {}) {
   const zone = settings.timeZone || 'Europe/Berlin';
   const language = settings.preferredScheduleLanguage || '';
-  const parsed = selectScheduleRows(scheduleHtml, scheduleId, settings);
   const rows = parsed.filter((row) => isUpcomingSchedule(row, settings, now));
   const order = (a, b) => (a.timestamp - b.timestamp) || (a.partialDate || '9999').localeCompare(b.partialDate || '9999');
   const sub = rows.filter((row) => row.isSubbed && (!language || row.subtitleCodes.includes(language)));

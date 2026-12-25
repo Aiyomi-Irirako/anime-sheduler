@@ -837,6 +837,35 @@ function renderUpcoming(upcoming, settings, discordEnabled, now) {
   </section>`;
 }
 
+function renderRecentlyReleased(series, now) {
+  const cutoff = now.minus({ days: 7 });
+  const recent = series
+    .filter((entry) => entry.discoveredRelease)
+    .map((entry) => ({
+      entry,
+      date: DateTime.fromISO(entry.discoveredRelease.at).setZone(now.zoneName)
+    }))
+    .filter(({ date }) => date >= cutoff && date <= now)
+    .sort((a, b) => b.date.toMillis() - a.date.toMillis());
+  if (!recent.length) return "";
+  const rows = recent.map(({ entry, date }) => {
+    const release = entry.discoveredRelease;
+    const languages = [release.dub ? "German audio" : "", release.subtitle ? "German subtitles" : ""].filter(Boolean).join(" and ");
+    const episodes = release.episodeCount === 1 ? "Episode 1" : `All ${release.episodeCount} episodes`;
+    return `<li>
+      <time datetime="${escapeHtml(release.at)}">${escapeHtml(date.setLocale("en").toFormat("dd LLL yyyy HH:mm"))}</time>
+      <span><a class="title-link" href="/series/${encodeURIComponent(entry.id)}">${escapeHtml(entry.title)}</a>
+        <small>${escapeHtml(`${episodes} · ${languages}`)}</small>
+      </span>
+      ${renderServiceBadges(release.service)}
+    </li>`;
+  }).join("");
+  return `<section class="panel">
+    <div class="section-title"><h2>Recently released</h2></div>
+    <ol class="upcoming-list">${rows}</ol>
+  </section>`;
+}
+
 function renderCalendar({ series, settings }) {
   const zone = settings.timeZone || "Europe/Berlin";
   const now = DateTime.now().setZone(zone);
@@ -860,7 +889,7 @@ function renderCalendar({ series, settings }) {
       <a class="button secondary" href="/settings#settings-schedule">Calendar settings</a>
     </div>
     <div class="upcoming-days">${groups || '<p class="empty">No scheduled episodes in this period.</p>'}</div>
-  </section>`);
+  </section>${renderRecentlyReleased(series, now)}`);
 }
 
 function renderSeriesTable(seriesList, settings, emptyText = "No series imported yet.") {
@@ -966,6 +995,7 @@ function renderFinishedPage(data, query, syncStatus = {}) {
       const isDue = deletionDate && now >= deletionDate;
       const cleanup = deletionDate
         ? deletionDate.setLocale("en").toFormat("dd LLL yyyy HH:mm")
+        : series.discoveredRelease ? "Recorded after release"
         : series.completionAcknowledged ? "Waiting for completion date" : "Awaiting confirmation";
       const totalUpdated = Number.isFinite(series.episodeCount)
         ? formatLifecycleDate(series.episodeCountUpdatedAt, data.settings)
@@ -1031,6 +1061,7 @@ function renderFinishedPage(data, query, syncStatus = {}) {
 }
 
 function completionReminderStatus(series, settings) {
+  if (series.discoveredRelease) return "Recorded after release. Discord reminders are off.";
   if (series.completionAcknowledged) {
     return `Handled. Reminders stopped. Confirmed: ${formatLifecycleDate(series.completionAcknowledgedAt, settings)}`;
   }
@@ -1046,7 +1077,7 @@ function completionReminderStatus(series, settings) {
 
 function renderCompletionPage(data, query) {
   const handledView = query.view === "handled";
-  const completed = data.series.filter(isSeriesComplete);
+  const completed = data.series.filter((series) => isSeriesComplete(series) && !series.discoveredRelease);
   const openCount = completed.filter((series) => !series.completionAcknowledged).length;
   const handledCount = completed.length - openCount;
   const visible = completed
@@ -1339,6 +1370,7 @@ function renderSeriesLifecyclePanel(series, settings) {
       <div>
         <h2>Finished Lifecycle</h2>
         <p>${escapeHtml(basis)}</p>
+        ${series.discoveredRelease ? `<p>Release listed by LiveChart on ${escapeHtml(formatLifecycleDate(series.discoveredRelease.at, settings))}.</p>` : ""}
         <p>${escapeHtml(reminderStatus)} <a href="/completion">Manage completions</a></p>
       </div>
       <span class="pill off">Auto-delete: ${escapeHtml(cleanup)}</span>

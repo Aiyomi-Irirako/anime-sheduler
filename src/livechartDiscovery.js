@@ -1,6 +1,10 @@
 import { DateTime } from 'luxon';
 import { fetchLiveChartHtml } from './livechartHttp.js';
-import { parseSeasonCatalog, hasUpcomingGermanRelease, buildDiscoveredSeries } from './livechartCatalog.js';
+import {
+  parseSeasonCatalog, selectGermanScheduleRows, hasUpcomingGermanSchedule, findRecentlyReleasedGermanBatch, scheduleDateFields,
+  buildDiscoveredSeries
+} from './livechartCatalog.js';
+import { enrichGermanBatchSchedules, RECENT_BATCH_LOOKBACK_HOURS } from './livechartScheduleDetail.js';
 import { normalizeDailyTime } from './utils.js';
 import { findDuplicateSeries } from './seriesIdentity.js';
 
@@ -55,7 +59,7 @@ export function createDiscoveryController(store, { fetchHtml = fetchLiveChartHtm
     await store.updateDiscovery({ lastAttemptAt: now().toISO(), error: '' });
     const result = { checked: 0, added: 0, skipped: 0, failed: 0 };
     const errors = [];
-    const summary = () => `${result.checked} missing titles checked, ${result.added} added, ${result.skipped} without upcoming German releases, ${result.failed} failed.`;
+    const summary = () => `${result.checked} missing titles checked, ${result.added} added, ${result.skipped} without upcoming or verified recent German releases, ${result.failed} failed.`;
     try {
       const catalog = new Map();
       for (const season of discoverySeasons(settings, now())) {
@@ -71,14 +75,34 @@ export function createDiscoveryController(store, { fetchHtml = fetchLiveChartHtm
         result.checked += 1;
         try {
           const html = await fetchHtml(candidate.scheduleLink);
-          if (!hasUpcomingGermanRelease(html, settings, now())) {
+          const checkedAt = now();
+          const overview = selectGermanScheduleRows(html, settings);
+          const fullyScheduled = overview.filter((row) => row.episode && scheduleDateFields(row, settings.timeZone).nextDate);
+          const hasDatedUpcoming = hasUpcomingGermanSchedule(fullyScheduled, settings, checkedAt);
+          const rows = await enrichGermanBatchSchedules(overview, candidate.scheduleLink, {
+            fetchHtml, now: checkedAt, pastHours: hasDatedUpcoming ? 0 : RECENT_BATCH_LOOKBACK_HOURS
+          });
+          const evaluatedAt = now();
+          const upcoming = hasUpcomingGermanSchedule(rows, settings, evaluatedAt);
+          const discoveredRelease = upcoming ? null : findRecentlyReleasedGermanBatch(rows, evaluatedAt, RECENT_BATCH_LOOKBACK_HOURS);
+          if (!upcoming && !discoveredRelease) {
             result.skipped += 1;
             continue;
           }
           const details = await fetchHtml(`https://www.livechart.me/anime/${candidate.id}`, { ttlMs: 24 * 3600000 });
           const series = buildDiscoveredSeries(candidate, html, details, {
             ...settings, preferredScheduleLanguage: 'de', enabledLanguageCodes: ['de']
-          }, now());
+          }, evaluatedAt, { rows });
+          if (discoveredRelease) Object.assign(series, {
+            discoveredRelease,
+            enabled: false,
+            status: 'finished',
+            finishedAt: discoveredRelease.at,
+            weekly: false,
+            service: discoveredRelease.service,
+            episodeCount: series.episodeCount ?? discoveredRelease.episodeCount,
+            rawRelease: 'Released'
+          });
           // CSV/manual imports can complete while HTTP requests are in flight.
           if (hasExistingSeries(store.listSeries(), candidate)) continue;
           await store.upsertSeries({ ...series, liveChartImportLanguage: 'de' }, { source: 'livechart-import' });

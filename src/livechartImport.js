@@ -1,7 +1,8 @@
 import { DateTime } from 'luxon';
 import { fetchLiveChartHtml, liveChartId } from './livechartHttp.js';
 import { liveChartScheduleTarget, parseLiveChartMetadata } from './livechart.js';
-import { buildDiscoveredSeries, hasUpcomingGermanRelease } from './livechartCatalog.js';
+import { buildDiscoveredSeries, hasUpcomingGermanRelease, selectGermanScheduleRows } from './livechartCatalog.js';
+import { enrichGermanBatchSchedules } from './livechartScheduleDetail.js';
 import { reconcileLiveChartServices } from './livechartServices.js';
 
 // This loader only returns a draft; saving and enabling announcements remains a separate action.
@@ -16,7 +17,10 @@ export async function fetchLiveChartSeriesDraft(scheduleLink, {
   }
   const scheduleHtml = await fetchHtml(target.schedulesUrl);
   const germanSettings = { ...settings, preferredScheduleLanguage: 'de', enabledLanguageCodes: ['de'] };
-  const selection = { scheduleId: target.scheduleId };
+  const rows = selectGermanScheduleRows(scheduleHtml, germanSettings, target.scheduleId);
+  const selection = { scheduleId: target.scheduleId, rows: await enrichGermanBatchSchedules(rows, target.scheduleLink, {
+    fetchHtml, now, pastHours: 0
+  }) };
   const source = { scheduleLink: target.scheduleLink, liveChartLanguageStrict: true, liveChartImportLanguage: 'de' };
   if (!hasUpcomingGermanRelease(scheduleHtml, germanSettings, now, selection)) {
     if (target.scheduleId) {
